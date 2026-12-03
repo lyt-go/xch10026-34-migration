@@ -76,6 +76,56 @@
       </div>
     </div>
 
+    <!-- 待认领钻孔 (borehole_record 专属)：迁移后同名多项目的存量孔 -->
+    <div v-if="meta.key === 'borehole_record' && claimQueue.length" class="dashboard-section claim-panel">
+      <h3>待认领钻孔（{{ claimQueue.length }}）</h3>
+      <p class="claim-hint">下表记录原申报只有名称、该名称同时匹配多个项目，确认归属前不参与任何一方的结题检查。</p>
+      <div v-for="item in claimQueue" :key="item.id" class="claim-card" :data-testid="`claim-${item.钻孔编号}`">
+        <div class="claim-head">
+          <strong>{{ item.钻孔编号 }}</strong>
+          <span class="badge pending">{{ item.登记状态 }}</span>
+        </div>
+        <p class="claim-reason">{{ item.待认领原因 }}</p>
+        <div class="claim-payload">
+          <span class="claim-label">原申报内容</span>
+          <span v-for="(value, key) in item.原申报内容" :key="key" class="payload-tag">{{ key }}: {{ value }}</span>
+        </div>
+        <div class="claim-candidates">
+          <article v-for="candidate in item.候选项目" :key="candidate.项目编号" class="candidate-card"
+                   :class="{ selected: claimSelections[item.id] === candidate.项目编号 }"
+                   :data-testid="`candidate-${item.钻孔编号}-${candidate.项目编号}`"
+                   @click="claimSelections[item.id] = candidate.项目编号">
+            <strong>{{ candidate.项目编号 }}</strong>
+            <span>{{ candidate.项目名称 }}</span>
+            <span class="candidate-meta">{{ candidate.工程地点 }} · {{ candidate.勘察阶段 }}</span>
+          </article>
+        </div>
+        <div class="claim-actions">
+          <input v-model="claimSelections[item.id]" :data-testid="`claim-project-${item.钻孔编号}`"
+                 placeholder="选择候选项目编号" />
+          <button class="btn primary" type="button"
+                  :data-testid="`claim-submit-${item.钻孔编号}`"
+                  :disabled="!claimSelections[item.id]"
+                  @click="submitClaim(item)">
+            确认认领
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 结题范围核对 (project_register 专属)：按项目编号取所属钻孔 -->
+    <div v-if="meta.key === 'project_register' && completionPreview" class="dashboard-section completion-panel">
+      <h3>结题范围核对</h3>
+      <p class="claims-hint" v-if="completionPreview.blocked_by_claims">
+        还有待认领钻孔：{{ completionPreview.claim_pending_boreholes.join('、') }}，认领前不能用于结题。
+      </p>
+      <p class="claims-hint" v-else>采用范围按项目编号 {{ completionPreview.项目编号 }} 核定。</p>
+      <div class="claims-section">
+        <span class="claims-label">采用钻孔：{{ completionPreview.boreholes_in_scope.join('、') || '—' }}</span>
+        <span class="claims-label">排除：{{ completionPreview.excluded.join('、') || '—' }}</span>
+      </div>
+    </div>
+
     <!-- 跨模块链路摘要面板 -->
     <div v-if="crossSummary" class="dashboard-section cross-chain-panel">
       <h3>跨模块链路摘要</h3>
@@ -165,9 +215,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in createFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="createFields.slice(0, 3).includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -193,13 +243,14 @@ const props = defineProps<{ moduleKey: string }>()
 const moduleKeyRef = toRef(props, 'moduleKey')
 
 const {
-  meta, rows, total, errorMessage, filters, filterFields,
+  meta, rows, total, errorMessage, filters, filterFields, createFields,
   showCreate, creating, createValues, showCrossFeatures,
   crossSummary, selectedRow, rowCrossChain,
+  claimQueue, claimSelections, submitClaim, completionPreview,
   stats, statusSummary, boreholeProgress, stratumVisualData,
   testLinkageData, statusBadge,
   resetFilters, exportRows, openCreate, submitCreate,
-  runAction, loadCrossSummary, rowClick,
+  runAction, loadCrossSummary, rowClick, reload,
 } = useWorkbench(moduleKeyRef)
 </script>
 
@@ -235,6 +286,24 @@ const {
 .badge.pending { background: #fef3c7; color: #92400e; }
 
 .cross-chain-panel { background: #f0fdf4; border-color: #bbf7d0; }
+.claim-panel { background: #fffbeb; border-color: #fcd34d; }
+.claim-hint { font-size: 12px; color: #92400e; margin: 4px 0 10px; }
+.claim-card { background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+.claim-head { display: flex; gap: 10px; align-items: center; }
+.claim-reason { font-size: 12px; color: #b45309; margin: 6px 0; }
+.claim-payload { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.claim-label { font-size: 12px; color: #6b7280; }
+.payload-tag { padding: 2px 8px; background: #f3f4f6; border-radius: 10px; font-size: 12px; }
+.claim-candidates { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.candidate-card { display: flex; flex-direction: column; gap: 2px; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.candidate-card.selected { border-color: #2563eb; background: #eff6ff; }
+.candidate-meta { font-size: 11px; color: #6b7280; }
+.claim-actions { display: flex; gap: 8px; }
+.claim-actions input { flex: 1; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; }
+.completion-panel { background: #eff6ff; border-color: #bfdbfe; }
+.claims-hint { font-size: 12px; color: #1e40af; margin: 4px 0 8px; }
+.claims-section { display: flex; gap: 16px; flex-wrap: wrap; }
+.claims-label { font-size: 13px; color: #374151; }
 .chain-stats { display: flex; gap: 16px; flex-wrap: wrap; }
 .chain-item { font-size: 13px; color: #374151; }
 .chain-item.broken { color: #dc2626; font-weight: 600; }

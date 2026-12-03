@@ -1,8 +1,13 @@
-"""项目登记领域服务：跨模块链路起点，承载下游钻孔/报告/测点的项目来源约束。"""
+"""项目登记领域服务：跨模块链路起点，承载下游钻孔/报告/测点的项目来源约束。
+
+结题检查按“项目编号”取所属钻孔：旧存量中已唯一核对的钻孔沿用原钻孔编号，
+待认领或归属不明的钻孔不参与结题，直到交接人员完成认领。
+"""
 from __future__ import annotations
 
 from typing import Any
 
+from app import project_refs
 from app.services.base import BaseModuleService
 from app.store import store
 
@@ -21,33 +26,85 @@ class ProjectRegisterService(BaseModuleService):
     def _propagate_status_change(
         self, entry: dict[str, Any], action: str, target: str
     ) -> None:
-        """结题归档时检查下游模块是否全部完成。"""
+        """结题归档后把本次结题请求采用的钻孔范围落档，便于事后核对。"""
         if action != "结题归档":
             return
-        # 结题前检查所有钻孔
-        project_name = entry.get("项目名称", "")
+        entry["完成检查"] = self.completion_check(entry)
+
+    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        """结题归档前先做范围核对，与 _propagate_status_change 的检查口径一致。"""
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        target = self.ACTION_RULES.get(action)
+        if target is None:
+            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+        if action == "结题归档":
+            check = self.completion_check(entry)
+            if check["blocked_by_claims"]:
+                blocking = "、".join(check["claim_pending_boreholes"])
+                return None, (
+                    f"项目 {check['项目编号']} 仍有待认领钻孔（{blocking}），"
+                    "认领前不能用于结题"
+                )
+            entry["完成检查"] = check
+        return super()._run_action(entry_id, action)
+
+    # ------------ 结题前检查（供动作与验收复用） ------------
+
+    def completion_check(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """按实际项目编号列出所属钻孔，并给出结题阻断原因。
+
+        新终端用于验收“结题请求采用范围”：
+          - 按项目编号归属且已认领的钻孔才计入范围；
+          - 只有名称、且名称同时匹配多个项目的旧钻孔列为待认领，
+            在双方确认前不归入任何一个项目，也不计入结题；
+          - 只要还有与本项目相关的待认领钻孔，就阻断结题归档。
+        """
+        project_number = project_refs.clean(entry.get("项目编号"))
+        project_name = project_refs.clean(entry.get("项目名称"))
+        projects = store.rows("project_register")
         borehole_rows = store.rows("borehole_record")
-        borehole_ids = [
-            r.get("钻孔编号") for r in borehole_rows
-            if r.get("所属项目") == project_name
-        ]
-        if not borehole_ids:
-            return
 
-        # 获取所有关联钻孔的child记录状态
-        all_ok = True
-        for bh_id in borehole_ids:
-            stratum_rows = store.rows("stratum_layer")
-            bh_strata = [r for r in stratum_rows if r.get("所属钻孔") == bh_id]
-            all_ok = all_ok and all(r.get("status") == "已复核" for r in bh_strata)
+        in_scope: list[dict[str, Any]] = []
+        pending_claim: list[dict[str, Any]] = []
+        name_only_matches: list[dict[str, Any]] = []
+        for row in borehole_rows:
+            row_number = project_refs.clean(row.get("项目编号"))
+            declared = project_refs.clean(
+                row.get("所属项目") or row.get("项目名称")
+            )
+            if row_number and row_number == project_number:
+                if project_refs.clean(row.get("认领状态")) in {"待认领"}:
+                    pending_claim.append(row)
+                else:
+                    in_scope.append(row)
+                continue
+            if row_number:
+                continue
+            # 没有项目编号的旧记录：只有名称。名称命中本项目、且同时命中
+            # 其它项目时，不能直接算入本项目。
+            matched = project_refs.project_candidates(projects, declared)
+            matched_numbers = project_refs.candidate_numbers(matched)
+            if not matched_numbers:
+                continue
+            if project_number in matched_numbers:
+                if len(matched_numbers) > 1:
+                    # 同名多项目且尚未认领：与待认领同级，阻断结题。
+                    pending_claim.append(row)
+                elif not declared == project_name:
+                    name_only_matches.append(row)
+            else:
+                name_only_matches.append(row)
 
-            soil_rows = store.rows("soil_sample")
-            bh_soil = [r for r in soil_rows if r.get("取样钻孔") == bh_id]
-            all_ok = all_ok and all(r.get("status") in ("检测完成", "已送检") for r in bh_soil)
-
-            in_situ_rows = store.rows("in_situ_test")
-            bh_test = [r for r in in_situ_rows if r.get("测试钻孔") == bh_id]
-            all_ok = all_ok and all(r.get("status") == "已记录" for r in bh_test)
-
-        if not all_ok:
-            entry["abnormal"] = False  # 允许结题
+        return {
+            "项目编号": project_number,
+            "项目名称": project_name,
+            "scope_source": "项目编号",
+            "boreholes_in_scope": [r.get("钻孔编号") for r in in_scope],
+            "claim_pending_boreholes": [r.get("钻孔编号") for r in pending_claim],
+            "name_only_boreholes": [r.get("钻孔编号") for r in name_only_matches],
+            "excluded": [r.get("钻孔编号") for r in pending_claim + name_only_matches],
+            "blocked_by_claims": bool(pending_claim),
+            "can_archive": not pending_claim,
+        }

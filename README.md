@@ -51,7 +51,7 @@ npm run dev
 | 模块 | 目录 | 业务对象 | 主要字段 |
 | --- | --- | --- | --- |
 | 项目登记 | `project_register` | 勘察项目 | 项目编号、项目名称、工程地点 |
-| 钻孔记录 | `borehole_record` | 钻孔档案 | 钻孔编号、所属项目、钻孔深度 |
+| 钻孔记录 | `borehole_record` | 钻孔档案 | 钻孔编号、所属项目（原申报名称）、项目编号、认领状态、钻孔深度 |
 | 地层划分 | `stratum_layer` | 地层记录 | 所属钻孔、层序编号、层底深度 |
 | 土样采集 | `soil_sample` | 土样档案 | 样品编号、取样钻孔、取样深度 |
 | 室内试验 | `lab_test` | 试验记录 | 试验编号、样品编号、试验项目 |
@@ -68,6 +68,24 @@ npm run dev
 | 质量审查 | `quality_check` | 审查记录 | 审查对象、审查类型、审查标准 |
 | 仪器标定 | `equipment_calib` | 标定记录 | 仪器名称、仪器编号、标定日期 |
 | 数据归档 | `data_archive` | 归档档案 | 归档对象、归档类型、数据量 |
+
+## 钻孔项目引用迁移
+
+钻孔的“所属项目”引用已从项目名称迁移为项目编号（`项目编号`）。新旧客户端过渡期：
+
+- 新客户端登记时提交 `项目编号`，归属唯一确定；旧客户端仍按“所属项目”名称登记和查询。
+- 名称唯一命中一个项目时自动改写为该项目编号，钻孔编号原样保留。
+- 名称命中多个项目（例如场地东、场地西共用原工点名称）时不猜归属，记录标为
+  `认领状态=待认领`，同时保存 `候选项目` 与 `原申报内容`；认领前不参与任何一方的结题检查。
+- 交接人员在钻孔记录页的“待认领钻孔”面板或 `GET /api/borehole-claims` 查看，
+  在 `POST /api/borehole-claims/{entry_id}` 中明确选择 `project_number` 完成认领；
+  再从 `GET /api/borehole/{钻孔编号}/chain` 核对有效归属。
+- 结题前用 `GET /api/projects/{entry_id}/completion` 按实际项目编号核对采用范围；
+  `POST /api/projects/{entry_id}/archive-review` 重新打开结题请求验收范围。
+- 旧终端已受理的钻孔在切换/回滚后仍可查询：`GET /api/borehole/{钻孔编号}/legacy`。
+- 迁移与兼容窗口：`GET/POST /api/migration/borehole-project-refs`（查看/apply/rollback）、
+  `POST /api/migration/legacy-window?enabled=&days=`。兼容窗口到期后旧登记接口关闭，
+  历史查询不受影响。
 
 ## 约定
 

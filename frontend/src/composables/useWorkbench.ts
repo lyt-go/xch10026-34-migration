@@ -1,13 +1,17 @@
 import { computed, onMounted, ref, watch, type Ref } from 'vue'
 
 import {
+  claimBorehole,
   createEntry,
   downloadEntries,
+  fetchClaimQueue,
+  fetchProjectCompletion,
   listEntries,
   moduleMeta,
   runAction as applyAction,
   fetchCrossSummary,
   fetchCrossChain,
+  type ClaimItem,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
 
@@ -32,6 +36,60 @@ export function useWorkbench(moduleKey: Ref<string>) {
   const crossSummary = ref<any>(null)
   const selectedRow = ref<EntryRow | null>(null)
   const rowCrossChain = ref<any>(null)
+
+  // 待认领钻孔：迁移后同名多项目的存量，交接人员在页面上明确选择后认领。
+  const claimQueue = ref<ClaimItem[]>([])
+  const claimSelections = ref<Record<number, string>>({})
+
+  // 项目结题范围预览：按项目编号取所属钻孔，排除待认领/只有名称的记录。
+  const completionPreview = ref<any>(null)
+
+  async function loadCompletionPreview() {
+    if (meta.key !== 'project_register') {
+      completionPreview.value = null
+      return
+    }
+    try {
+      const payload = await listEntries(meta.key, {})
+      completionPreview.value = payload.items.length
+        ? await fetchProjectCompletion(Number(payload.items[0].id))
+        : null
+    } catch {
+      completionPreview.value = null
+    }
+  }
+
+  async function loadClaimQueue() {
+    if (meta.key !== 'borehole_record') {
+      claimQueue.value = []
+      return
+    }
+    try {
+      const payload = await fetchClaimQueue()
+      claimQueue.value = payload.items
+    } catch (error) {
+      errorMessage.value = error instanceof Error ? error.message : '待认领钻孔读取失败'
+    }
+  }
+
+  async function submitClaim(item: ClaimItem) {
+    const projectNumber = (claimSelections.value[item.id] || '').trim()
+    if (!projectNumber) {
+      errorMessage.value = '请先选择候选项目'
+      return
+    }
+    errorMessage.value = ''
+    try {
+      const result = await claimBorehole(item.id, projectNumber, '交接人员')
+      if (!result.ok) throw new Error(result.message)
+      delete claimSelections.value[item.id]
+      await reload()
+      await loadClaimQueue()
+      await loadCompletionPreview()
+    } catch (error) {
+      errorMessage.value = error instanceof Error ? error.message : '认领失败'
+    }
+  }
 
   const stats = computed(() => [
     { label: meta.metrics[0], value: total.value },
@@ -124,8 +182,15 @@ export function useWorkbench(moduleKey: Ref<string>) {
     }
   }
 
+  // 登记表单只填由用户申报的字段：认领状态、项目名称等由服务端按项目编号回填。
+  const createFields = computed(() =>
+    meta.key === 'borehole_record'
+      ? ['钻孔编号', '所属项目', '项目编号', '钻孔深度', '孔口标高', '地下水水位', '钻探日期', '钻机型号', '备注说明']
+      : meta.fields,
+  )
+
   function openCreate() {
-    createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+    createValues.value = Object.fromEntries(createFields.value.map((field) => [field, '']))
     errorMessage.value = ''
     showCreate.value = true
   }
@@ -134,7 +199,11 @@ export function useWorkbench(moduleKey: Ref<string>) {
     creating.value = true
     errorMessage.value = ''
     try {
-      const result = await createEntry(meta.key, createValues.value)
+      const values = Object.fromEntries(
+        Object.entries(createValues.value).filter(([, value]) => value !== ''),
+      )
+      const clientVersion = meta.key === 'borehole_record' ? 'workbench-3.0' : undefined
+      const result = await createEntry(meta.key, values, clientVersion)
       if (!result.ok) throw new Error(result.message)
       showCreate.value = false
       await reload()
@@ -173,6 +242,13 @@ export function useWorkbench(moduleKey: Ref<string>) {
     } catch {
       rowCrossChain.value = null
     }
+    if (meta.key === 'project_register') {
+      try {
+        completionPreview.value = await fetchProjectCompletion(Number(row.id))
+      } catch {
+        completionPreview.value = null
+      }
+    }
   }
 
   let requestNumber = 0
@@ -193,10 +269,14 @@ export function useWorkbench(moduleKey: Ref<string>) {
   onMounted(() => {
     void reload()
     void loadCrossSummary()
+    void loadClaimQueue()
+    void loadCompletionPreview()
   })
   watch(moduleKey, () => {
     void reload()
     void loadCrossSummary()
+    void loadClaimQueue()
+    void loadCompletionPreview()
   })
 
   return {
@@ -206,6 +286,7 @@ export function useWorkbench(moduleKey: Ref<string>) {
     errorMessage,
     filters,
     filterFields,
+    createFields,
     showCreate,
     creating,
     createValues,
@@ -213,6 +294,10 @@ export function useWorkbench(moduleKey: Ref<string>) {
     crossSummary,
     selectedRow,
     rowCrossChain,
+    claimQueue,
+    claimSelections,
+    submitClaim,
+    completionPreview,
     stats,
     statusSummary,
     boreholeProgress,

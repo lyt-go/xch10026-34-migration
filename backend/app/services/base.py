@@ -20,8 +20,10 @@ from app.store import store
 CROSS_REF_MAP: dict[str, dict[str, Any]] = {
     "borehole_record": {
         "parent": "project_register",
+        # 钻孔引用已迁移为项目编号；旧记录里的“所属项目”只是原申报名称，
+        # 由 BoreholeRecordService 通过 project_refs 统一解析。
         "parent_label": "所属项目",
-        "parent_field": "项目名称",
+        "parent_field": "项目编号",
         "child_key": "钻孔编号",
     },
     "stratum_layer": {
@@ -259,6 +261,14 @@ class BaseModuleService:
             r for r in parent_rows
             if str(r.get(parent_field, "")) == str(parent_value)
         ]
+        if not matched and parent_field == "项目编号":
+            # 过渡期兼容：项目名称作为唯一核对依据时仍可新增。
+            matched = [
+                r for r in parent_rows
+                if str(r.get("项目名称", "")) == str(parent_value)
+            ]
+            if len(matched) > 1:
+                return f"cross_ref_parent_ambiguous_{parent_label}_{parent_value}"
         if not matched:
             return f"cross_ref_parent_not_found_{parent_label}_{parent_value}"
         # 父模块若异常，禁止新增
@@ -337,6 +347,15 @@ class BaseModuleService:
         for r in parent_rows:
             if str(r.get(parent_field, "")) == str(parent_value):
                 return r
+        if parent_field == "项目编号":
+            # 过渡期兼容：唯一名称匹配的旧记录仍可解析父项目。
+            matches = [
+                r
+                for r in parent_rows
+                if str(r.get("项目名称", "")) == str(parent_value)
+            ]
+            if len(matches) == 1:
+                return matches[0]
         return None
 
     def validate_full_chain(self, entry: dict[str, Any]) -> dict[str, Any]:
@@ -361,13 +380,28 @@ class BaseModuleService:
             if not parent_value:
                 return {"valid": False, "chain": chain, "chain_depth": len(chain), "broken_at": current_module}
             parent_rows = store.rows(parent_module)
-            found = None
-            for r in parent_rows:
-                if str(r.get(parent_field, "")) == str(parent_value):
-                    found = r
-                    break
-            if not found:
+            matches = [
+                r
+                for r in parent_rows
+                if str(r.get(parent_field, "")) == str(parent_value)
+            ]
+            if not matches and parent_field == "项目编号":
+                # 过渡期兼容：旧记录按唯一的项目名称核对。
+                matches = [
+                    r
+                    for r in parent_rows
+                    if str(r.get("项目名称", "")) == str(parent_value)
+                ]
+                if len(matches) > 1:
+                    return {
+                        "valid": False,
+                        "chain": chain,
+                        "chain_depth": len(chain),
+                        "broken_at": f"{parent_module}/{parent_label}={parent_value}（同名多项目）",
+                    }
+            if not matches:
                 return {"valid": False, "chain": chain, "chain_depth": len(chain), "broken_at": f"{parent_module}/{parent_label}={parent_value}"}
+            found = matches[0]
             chain.append({"module": parent_module, "entry": found})
             current_row = found
             current_module = parent_module

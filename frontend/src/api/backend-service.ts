@@ -26,9 +26,14 @@ export async function listEntries(
 export async function createEntry(
   key: string,
   values: Record<string, string>,
+  clientVersion?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}`, {
     method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(clientVersion ? { 'X-Client-Version': clientVersion } : {}),
+    },
     body: JSON.stringify({ values }),
   })
   return await response.json()
@@ -105,5 +110,67 @@ export async function fetchEquipmentReadiness(): Promise<any> {
 export async function fetchQualityAudit(): Promise<any> {
   const response = await request('/api/quality/audit')
   if (!response.ok) throw new Error('质量审计失败')
+  return await response.json()
+}
+
+// ---- 钻孔项目引用迁移 / 待认领 ----
+
+export type ClaimCandidate = {
+  id: number
+  项目编号: string
+  项目名称: string
+  工程地点: string
+  勘察阶段: string
+  建设单位: string
+  项目负责人: string
+  status: string
+}
+
+export type ClaimItem = {
+  id: number
+  钻孔编号: string
+  登记状态: string
+  原申报内容: Record<string, string>
+  待认领原因: string
+  候选项目: ClaimCandidate[]
+  候选项目编号: string[]
+}
+
+export async function fetchClaimQueue(): Promise<{ items: ClaimItem[]; total: number }> {
+  const response = await request('/api/borehole-claims')
+  if (!response.ok) throw new Error('待认领钻孔读取失败')
+  return await response.json()
+}
+
+export async function claimBorehole(
+  entryId: number,
+  projectNumber: string,
+  operator: string,
+): Promise<ActionResult> {
+  const response = await request(`/api/borehole-claims/${entryId}`, {
+    method: 'POST',
+    body: JSON.stringify({ project_number: projectNumber, operator }),
+  })
+  return await response.json()
+}
+
+export async function fetchProjectCompletion(projectId: number): Promise<any> {
+  const response = await request(`/api/projects/${projectId}/completion`)
+  if (!response.ok) throw new Error('结题范围核对失败')
+  return await response.json()
+}
+
+export async function reviewProjectArchive(
+  projectId: number,
+  projectNumber: string,
+  archive: boolean,
+): Promise<ActionResult & { entry?: any }> {
+  const response = await request(`/api/projects/${projectId}/archive-review`, {
+    method: 'POST',
+    body: JSON.stringify({
+      project_number: projectNumber,
+      action: archive ? '结题归档' : undefined,
+    }),
+  })
   return await response.json()
 }

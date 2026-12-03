@@ -98,9 +98,22 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 
 
 @router.post("/{module}", response_model=ActionResult)
-def create_entry(module: str, payload: EntryPayload) -> ActionResult:
+def create_entry(
+    module: str, payload: EntryPayload, request: Request
+) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    values = dict(payload.values)
+    # 兼容旧终端：旧客户端没有版本头，按请求路径标记登记来源与客户端版本。
+    client_version = request.headers.get("X-Client-Version") or payload.values.get(
+        "client_version"
+    )
+    receipt = request.headers.get("X-Client-Receipt")
+    if receipt or client_version:
+        values.setdefault("client_version", client_version or "unknown")
+        values.setdefault("received_via", "resource")
+        if receipt:
+            values.setdefault("receipt_id", receipt)
+    entry, missing = service.create_entry(values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)

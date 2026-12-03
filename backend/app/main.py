@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -12,7 +14,23 @@ from app.config import settings
 from app.routers import ROUTERS
 from app.store import store
 
-app = FastAPI(title="岩土工程勘察数据管理系统", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """本地/容器启动：首次启动执行存量迁移并打开旧终端兼容窗口。
+
+    已经迁移过（含演练回滚过）的库不再自动改写，避免回滚后重启又切回去。
+    """
+    from app import migrations
+
+    if not migrations.migration_was_run():
+        migrations.migrate_borehole_project_refs()
+    if store.get_meta(migrations.LEGACY_WINDOW_KEY) is None:
+        migrations.set_legacy_window(enabled=True, days=30)
+    yield
+
+
+app = FastAPI(title="岩土工程勘察数据管理系统", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

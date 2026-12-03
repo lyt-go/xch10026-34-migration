@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from app.seed import SEED_ROWS
+from app.legacy_scenario import LEGACY_SCENARIO_ROWS
 
 
 class Store:
@@ -19,6 +20,9 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
@@ -26,6 +30,26 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            # 历史场景数据只补一次：已有数据库里若已有同编号记录则不重复写入。
+            seeded = db.execute(
+                "SELECT value FROM meta WHERE key='legacy_scenario_seeded'"
+            ).fetchone()
+            if seeded is None:
+                for name, rows in LEGACY_SCENARIO_ROWS.items():
+                    current = self.read(db, name)
+                    keys = {str(row.get("钻孔编号") or row.get("id")) for row in current}
+                    for row in rows:
+                        key = str(row.get("钻孔编号") or row.get("id"))
+                        if key not in keys:
+                            current.append(row)
+                            keys.add(key)
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(current, ensure_ascii=False), name),
+                    )
+                db.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('legacy_scenario_seeded', 'true')"
+                )
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -53,7 +77,30 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        # 运行期可能出现迁移临时记录以外的模块（仍由种子模块清单约束）。
+        with closing(self.connect()) as db:
+            names = [
+                row[0]
+                for row in db.execute("SELECT name FROM modules ORDER BY name").fetchall()
+            ]
+        return names or sorted(SEED_ROWS)
+
+    # ---- 运行期开关（例如旧客户端兼容窗口） ----
+
+    def get_meta(self, key: str, default=None):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return default
+        return json.loads(row[0])
+
+    def set_meta(self, key: str, value) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
 
     def rows(self, module):
         active = self.active.get()
